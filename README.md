@@ -73,3 +73,5 @@ adb -s emulator-5554 shell am instrument -w -r com.hanenashi.dauba.test/androidx
 The original product brief is in [handoff.md](handoff.md).
 Repository development guidance and the Codex CLI preset are in
 [AGENTS.md](AGENTS.md) and [docs/orchestration.md](docs/orchestration.md).
+
+The private Beechan packet inbox pilot is documented in [docs/inbox.md](docs/inbox.md).

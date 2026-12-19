@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Private, project-routed Dauba packet receiver and review CLI."""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import sys
+import tempfile
+import zipfile
+
+FILES = {"screen.png", "screen-annotated.png", "screen.md", "screen.json"}
+MAX_ZIP = 200 * 1024 * 1024
+MAX_IMAGE = 100 * 1024 * 1024
+MAX_TEXT = 16 * 1024 * 1024
+ROOT = Path(os.environ.get("DAUBA_INBOX", Path.home() / ".local/share/dauba/inbox"))
+CONFIG = Path(os.environ.get("DAUBA_PROJECTS", Path.home() / ".config/dauba/projects.json"))
+
+
+def projects():
+    data = json.loads(CONFIG.read_text())
+    if not isinstance(data, dict) or any(not isinstance(v, str) or not k or not k.isascii() or not all(c.isalnum() or c in "-_" for c in k) for k, v in data.items()):
+        raise ValueError("Invalid project configuration")
+    return data
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_json(path, value):
+    with path.open("w") as f:
+        json.dump(value, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def validate(folder):
+    data = json.loads((folder / "screen.json").read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("version") != 1 or data.get("coordinateSpace") != "original-image-pixels":
+        raise ValueError("Unsupported Dauba metadata")
+    w, h = data.get("width"), data.get("height")
+    if type(w) is not int or type(h) is not int or min(w, h) < 1 or w * h > 20_000_000:
+        raise ValueError("Invalid image dimensions")
+    if not all(isinstance(data.get(k), list) and all(isinstance(item, dict) for item in data[k]) for k in ("strokes", "notes")) or type(data.get("nextNoteId")) is not int:
+        raise ValueError("Invalid drawing metadata")
+    for name in ("screen.png", "screen-annotated.png"):
+        with (folder / name).open("rb") as f:
+            header = f.read(24)
+        if len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or struct.unpack(">II", header[16:]) != (w, h):
+            raise ValueError(f"Invalid PNG header or dimensions: {name}")
+    (folder / "screen.md").read_text(encoding="utf-8")
+
+
+def receive(project, source):
+    folder = ROOT / project
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix=".incoming-", dir=folder) as temporary:
+        stage = Path(temporary) / "packet"
+        stage.mkdir(mode=0o700)
+        digest = hashlib.sha256()
+        size = 0
+        archive = stage / "packet.zip"
+        with archive.open("wb") as output:
+            while block := source.read(1024 * 1024):
+                size += len(block)
+                if size > MAX_ZIP:
+                    raise ValueError("ZIP exceeds upload limit")
+                digest.update(block)
+                output.write(block)
+            output.flush()
+            os.fsync(output.fileno())
+        packet_id = digest.hexdigest()
+        destination = folder / packet_id
+        with zipfile.ZipFile(archive) as z:
+            entries = z.infolist()
+            if len(entries) != len(FILES) or {e.filename for e in entries} != FILES:
+                raise ValueError("Expected exactly four Dauba files")
+            for entry in entries:
+                limit = MAX_IMAGE if entry.filename.endswith(".png") else MAX_TEXT
+                kind = stat.S_IFMT(entry.external_attr >> 16)
+                if entry.file_size > limit or kind not in (0, stat.S_IFREG) or entry.flag_bits & 1:
+                    raise ValueError(f"Forbidden ZIP entry: {entry.filename}")
+                with z.open(entry) as src, (stage / entry.filename).open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+        validate(stage)
+        receipt = {"version": 1, "packet_id": packet_id, "sha256": packet_id,
+                   "project": project, "received_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                   "size": size}
+        write_json(stage / "receipt.json", receipt)
+        sync_dir(stage)
+        try:
+            stage.rename(destination)
+        except OSError:
+            if not (destination / "receipt.json").is_file():
+                raise
+        sync_dir(folder)
+        return json.loads((destination / "receipt.json").read_text())
+
+
+def list_packets(project):
+    folder = ROOT / project
+    if not folder.exists():
+        return []
+    return sorted((json.loads(p.read_text()) | {"path": str(p.parent), "reviewed": (p.parent / "reviewed.json").exists()}
+                   for p in folder.glob("[0-9a-f]*/receipt.json")), key=lambda p: p["received_at"])
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("projects")
+    for command in ("receive", "list", "review"):
+        sub = commands.add_parser(command)
+        sub.add_argument("project")
+        if command == "review":
+            sub.add_argument("packet_id")
+    args = parser.parse_args()
+    try:
+        allowed = projects()
+        if args.command == "projects":
+            print(json.dumps(allowed))
+            return
+        if args.project not in allowed:
+            raise ValueError("Unknown project")
+        if args.command == "receive":
+            result = receive(args.project, sys.stdin.buffer)
+        elif args.command == "list":
+            result = list_packets(args.project)
+        else:
+            if len(args.packet_id) != 64 or any(c not in "0123456789abcdef" for c in args.packet_id):
+                raise ValueError("Invalid packet ID")
+            packet = ROOT / args.project / args.packet_id
+            result = json.loads((packet / "receipt.json").read_text())
+            with tempfile.NamedTemporaryFile(mode="w", dir=packet, delete=False) as f:
+                json.dump({"reviewed_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            Path(f.name).replace(packet / "reviewed.json")
+            sync_dir(packet)
+            result |= {"reviewed": True, "path": str(packet)}
+        print(json.dumps(result, indent=2))
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        parser.exit(1, f"Dauba: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

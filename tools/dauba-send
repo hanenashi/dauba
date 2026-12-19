@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Termux share target or manual sender. SSH credentials stay in Termux.
+set -euo pipefail
+host=${DAUBA_SSH_HOST:-beechan}
+if [[ $# -ne 1 || ! -f $1 ]]; then
+    echo 'Usage: dauba-send PACKET.zip' >&2
+    exit 1
+fi
+packet=$1
+remote='~/.local/bin/dauba-inbox'
+projects=$(ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$host" "$remote projects")
+mapfile -t aliases < <(printf '%s' "$projects" | python3 -c 'import json,sys; print("\n".join(sorted(json.load(sys.stdin))))')
+if [[ ${#aliases[@]} -eq 0 ]]; then
+    echo 'No configured projects.' >&2
+    exit 1
+fi
+PS3='Send to project: '
+select project in "${aliases[@]}" Cancel; do
+    if [[ $project == Cancel ]]; then exit 0; fi
+    if [[ -n $project && $project =~ ^[a-zA-Z0-9_-]+$ ]]; then break; fi
+done
+if [[ -z ${project:-} ]]; then exit 1; fi
+ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$host" "$remote receive $project" < "$packet"
+printf '\nPacket stored on Beechan. Keep your local copy until you are satisfied.\n'

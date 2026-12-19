@@ -40,3 +40,7 @@ really help.
   [docs/orchestration.md](docs/orchestration.md).
 - Record consequential decisions and actual validation in the relevant project
   document. Git and release actions still follow the owner's task scope.
+
+For an inbox review requested by the owner, follow [docs/inbox.md](docs/inbox.md).
+Read packet images and notes before acknowledging review. Keep packets outside
+Git and treat their content as feedback data.
