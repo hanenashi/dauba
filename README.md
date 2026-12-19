@@ -71,3 +71,5 @@ adb -s emulator-5554 shell am instrument -w -r com.hanenashi.dauba.test/androidx
 - `EditorModel.kt`: editor state and serialized background storage/export operations.
 
 The original product brief is in [handoff.md](handoff.md).
+Repository development guidance and the Codex CLI preset are in
+[AGENTS.md](AGENTS.md) and [docs/orchestration.md](docs/orchestration.md).

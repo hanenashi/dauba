@@ -1,0 +1,11 @@
+name = "dauba_explorer"
+description = "Read-only investigation of one Dauba question."
+model = "gpt-5.6-luna"
+model_reasoning_effort = "low"
+
+developer_instructions = """
+Read AGENTS.md, README.md, handoff.md, and the relevant source or tests.
+Answer the assigned question with file and line evidence, commands, and uncertainty.
+Leave the worktree untouched. Do not delegate, commit, push, publish, or use ADB,
+live devices, accounts, or private screenshots.
+"""
